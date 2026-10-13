@@ -370,6 +370,35 @@ test_service_fail (Test *test,
 }
 
 static void
+test_service_vanish (Test *test,
+                     gconstpointer unused)
+{
+	SecretPrompt *prompt;
+	GError *error = NULL;
+	GAsyncResult *result = NULL;
+	GVariant *retval;
+
+	prompt = _secret_prompt_instance (test->service, "/org/freedesktop/secrets/prompts/vanish");
+	g_object_add_weak_pointer (G_OBJECT (prompt), (gpointer *)&prompt);
+
+	secret_service_prompt (test->service, prompt, NULL, NULL, on_async_result, &result);
+	g_assert_null (result);
+
+	egg_test_wait ();
+
+	retval = secret_service_prompt_finish (test->service, result, &error);
+	g_assert_no_error (error);
+	g_assert_null (retval);
+	g_object_unref (result);
+
+	/* Make sure everything completes */
+	egg_test_wait_idle ();
+
+	g_object_unref (prompt);
+	g_assert_null (prompt);
+}
+
+static void
 test_service_path (Test *test,
                     gconstpointer unused)
 {
@@ -426,6 +455,7 @@ main (int argc, char **argv)
 	g_test_add ("/prompt/service-async", Test, "mock-service-prompt.py", setup, test_service_async, teardown);
 	g_test_add ("/prompt/service-path", Test, "mock-service-prompt.py", setup, test_service_path, teardown);
 	g_test_add ("/prompt/service-fail", Test, "mock-service-prompt.py", setup, test_service_fail, teardown);
+	g_test_add ("/prompt/service-vanish", Test, "mock-service-prompt.py", setup, test_service_vanish, teardown);
 
 	return egg_tests_run_with_loop ();
 }

@@ -332,8 +332,11 @@ on_real_prompt_completed (GObject *source,
 		g_task_return_pointer (task,
 		                       g_steal_pointer (&retval),
 		                       (GDestroyNotify) g_variant_unref);
-	else
+	else if (error != NULL)
 		g_task_return_error (task, g_steal_pointer (&error));
+	else
+		/* Dismissed, which is no error */
+		g_task_return_pointer (task, NULL, NULL);
 
 	g_object_unref (task);
 }
