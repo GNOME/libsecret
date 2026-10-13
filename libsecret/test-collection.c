@@ -605,7 +605,11 @@ test_set_label_prop (Test *test,
 	g_assert_cmpstr (label, ==, "Blah blah");
 	g_free (label);
 
+	g_object_add_weak_pointer (G_OBJECT (collection), (gpointer *)&collection);
 	g_object_unref (collection);
+
+	while (collection != NULL)
+		g_main_context_iteration (g_main_context_get_thread_default (), TRUE);
 }
 
 static void
