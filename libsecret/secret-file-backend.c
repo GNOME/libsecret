@@ -45,8 +45,6 @@ struct _SecretFileBackend {
 	SecretFileCollection *collection;
 	SecretServiceFlags init_flags;
 	GMutex mutex;
-	GQueue write_queue;
-	gboolean writing;
 };
 
 G_DEFINE_TYPE_WITH_CODE (SecretFileBackend, secret_file_backend, G_TYPE_OBJECT,
@@ -113,7 +111,6 @@ static void
 secret_file_backend_init (SecretFileBackend *self)
 {
 	g_mutex_init (&self->mutex);
-	g_queue_init (&self->write_queue);
 }
 
 static void
@@ -156,10 +153,6 @@ static void
 secret_file_backend_finalize (GObject *object)
 {
 	SecretFileBackend *self = SECRET_FILE_BACKEND (object);
-
-	g_mutex_lock (&self->mutex);
-	g_queue_clear_full (&self->write_queue, g_object_unref);
-	g_mutex_unlock (&self->mutex);
 
 	g_clear_object (&self->collection);
 	g_mutex_clear (&self->mutex);
@@ -668,11 +661,7 @@ secret_file_backend_async_initable_iface (GAsyncInitableIface *iface)
 
 typedef struct {
 	int lock_fd;
-	gboolean is_clear;
-	GHashTable *attributes;
-	gchar *label;
-	SecretValue *value;
-	GCancellable *cancellable;
+	GMutex *mutex;
 } WriteClosure;
 
 static void
@@ -680,48 +669,8 @@ write_closure_free (gpointer data)
 {
 	WriteClosure *closure = data;
 	if (closure->lock_fd >= 0)
-		secret_file_collection_unlock (closure->lock_fd);
-	g_clear_object (&closure->cancellable);
-	g_clear_pointer (&closure->attributes, g_hash_table_unref);
-	g_free (closure->label);
-	g_clear_pointer (&closure->value, secret_value_unref);
+		close (closure->lock_fd);
 	g_free (closure);
-}
-
-static void secret_file_backend_start_write (SecretFileBackend *self, GTask *task);
-
-static gboolean
-on_start_write_idle (gpointer user_data)
-{
-	GTask *task = G_TASK (user_data);
-	SecretFileBackend *self = g_task_get_source_object (task);
-
-	secret_file_backend_start_write (self, task);
-	return G_SOURCE_REMOVE;
-}
-
-static void
-secret_file_backend_finish_write (SecretFileBackend *self)
-{
-	GTask *next_task = NULL;
-	GMainContext *context;
-	GSource *source;
-
-	g_mutex_lock (&self->mutex);
-	next_task = g_queue_pop_head (&self->write_queue);
-	if (next_task == NULL) {
-		self->writing = FALSE;
-		g_mutex_unlock (&self->mutex);
-		return;
-	}
-	g_mutex_unlock (&self->mutex);
-
-	context = g_task_get_context (next_task);
-	source = g_idle_source_new ();
-	g_source_set_priority (source, G_PRIORITY_DEFAULT);
-	g_source_set_callback (source, (GSourceFunc)on_start_write_idle, next_task, NULL);
-	g_source_attach (source, context);
-	g_source_unref (source);
 }
 
 static void
@@ -732,7 +681,6 @@ on_collection_write (GObject *source_object,
 	SecretFileCollection *collection =
 		SECRET_FILE_COLLECTION (source_object);
 	GTask *task = G_TASK (user_data);
-	SecretFileBackend *self = g_task_get_source_object (task);
 	WriteClosure *closure = g_task_get_task_data (task);
 	GError *error = NULL;
 
@@ -741,68 +689,17 @@ on_collection_write (GObject *source_object,
 		closure->lock_fd = -1;
 	}
 
-	if (!secret_file_collection_write_finish (collection, result, &error))
-		g_task_return_error (task, error);
-	else
-		g_task_return_boolean (task, TRUE);
+	if (closure != NULL && closure->mutex != NULL)
+		g_mutex_unlock (closure->mutex);
 
-	secret_file_backend_finish_write (self);
+	if (!secret_file_collection_write_finish (collection, result, &error)) {
+		g_task_return_error (task, error);
+		g_object_unref (task);
+		return;
+	}
+
+	g_task_return_boolean (task, TRUE);
 	g_object_unref (task);
-}
-
-static void
-secret_file_backend_start_write (SecretFileBackend *self,
-				 GTask *task)
-{
-	WriteClosure *closure = g_task_get_task_data (task);
-	GError *error = NULL;
-
-	if (g_task_return_error_if_cancelled (task)) {
-		secret_file_backend_finish_write (self);
-		g_object_unref (task);
-		return;
-	}
-
-	closure->lock_fd = secret_file_collection_lock (self->collection, &error);
-	if (closure->lock_fd < 0) {
-		g_task_return_error (task, error);
-		secret_file_backend_finish_write (self);
-		g_object_unref (task);
-		return;
-	}
-
-	if (closure->is_clear) {
-		gboolean ret = secret_file_collection_clear (self->collection, closure->attributes, &error);
-		if (error != NULL) {
-			g_task_return_error (task, error);
-			secret_file_backend_finish_write (self);
-			g_object_unref (task);
-			return;
-		}
-
-		if (!ret) {
-			g_task_return_boolean (task, FALSE);
-			secret_file_backend_finish_write (self);
-			g_object_unref (task);
-			return;
-		}
-	} else {
-		if (!secret_file_collection_replace (self->collection,
-						     closure->attributes,
-						     closure->label,
-						     closure->value,
-						     &error)) {
-			g_task_return_error (task, error);
-			secret_file_backend_finish_write (self);
-			g_object_unref (task);
-			return;
-		}
-	}
-
-	secret_file_collection_write (self->collection,
-				      closure->cancellable,
-				      on_collection_write,
-				      task);
 }
 
 static void
@@ -819,7 +716,8 @@ secret_file_backend_real_store (SecretBackend *backend,
 	SecretFileBackend *self = SECRET_FILE_BACKEND (backend);
 	WriteClosure *closure;
 	GTask *task;
-	gboolean start = FALSE;
+	GError *error = NULL;
+	int lock_fd;
 
 	/* Warnings raised already */
 	if (schema != NULL && !_secret_attributes_validate (schema, attributes, G_STRFUNC, FALSE))
@@ -827,27 +725,37 @@ secret_file_backend_real_store (SecretBackend *backend,
 
 	task = g_task_new (self, cancellable, callback, user_data);
 
+	g_mutex_lock (&self->mutex);
+
+	lock_fd = secret_file_collection_lock (self->collection, &error);
+	if (lock_fd < 0) {
+		g_mutex_unlock (&self->mutex);
+		g_task_return_error (task, error);
+		g_object_unref (task);
+		return;
+	}
+
 	closure = g_new0 (WriteClosure, 1);
-	closure->lock_fd = -1;
-	closure->is_clear = FALSE;
-	closure->attributes = g_hash_table_ref (attributes);
-	closure->label = g_strdup (label);
-	closure->value = secret_value_ref (value);
-	if (cancellable)
-		closure->cancellable = g_object_ref (cancellable);
+	closure->lock_fd = lock_fd;
+	closure->mutex = &self->mutex;
 	g_task_set_task_data (task, closure, write_closure_free);
 
-	g_mutex_lock (&self->mutex);
-	if (!self->writing) {
-		self->writing = TRUE;
-		start = TRUE;
-	} else {
-		g_queue_push_tail (&self->write_queue, task);
+	if (!secret_file_collection_replace (self->collection,
+					     attributes,
+					     label,
+					     value,
+					     &error)) {
+		closure->mutex = NULL;
+		g_mutex_unlock (&self->mutex);
+		g_task_return_error (task, error);
+		g_object_unref (task);
+		return;
 	}
-	g_mutex_unlock (&self->mutex);
 
-	if (start)
-		secret_file_backend_start_write (self, task);
+	secret_file_collection_write (self->collection,
+				      cancellable,
+				      on_collection_write,
+				      task);
 }
 
 static gboolean
@@ -955,7 +863,9 @@ secret_file_backend_real_clear (SecretBackend *backend,
 	SecretFileBackend *self = SECRET_FILE_BACKEND (backend);
 	WriteClosure *closure;
 	GTask *task;
-	gboolean start = FALSE;
+	GError *error = NULL;
+	gboolean ret;
+	int lock_fd;
 
 	/* Warnings raised already */
 	if (schema != NULL && !_secret_attributes_validate (schema, attributes, G_STRFUNC, TRUE))
@@ -963,25 +873,43 @@ secret_file_backend_real_clear (SecretBackend *backend,
 
 	task = g_task_new (self, cancellable, callback, user_data);
 
+	g_mutex_lock (&self->mutex);
+
+	lock_fd = secret_file_collection_lock (self->collection, &error);
+	if (lock_fd < 0) {
+		g_mutex_unlock (&self->mutex);
+		g_task_return_error (task, error);
+		g_object_unref (task);
+		return;
+	}
+
 	closure = g_new0 (WriteClosure, 1);
-	closure->lock_fd = -1;
-	closure->is_clear = TRUE;
-	closure->attributes = g_hash_table_ref (attributes);
-	if (cancellable)
-		closure->cancellable = g_object_ref (cancellable);
+	closure->lock_fd = lock_fd;
+	closure->mutex = &self->mutex;
 	g_task_set_task_data (task, closure, write_closure_free);
 
-	g_mutex_lock (&self->mutex);
-	if (!self->writing) {
-		self->writing = TRUE;
-		start = TRUE;
-	} else {
-		g_queue_push_tail (&self->write_queue, task);
+	ret = secret_file_collection_clear (self->collection, attributes, &error);
+	if (error != NULL) {
+		closure->mutex = NULL;
+		g_mutex_unlock (&self->mutex);
+		g_task_return_error (task, error);
+		g_object_unref (task);
+		return;
 	}
-	g_mutex_unlock (&self->mutex);
 
-	if (start)
-		secret_file_backend_start_write (self, task);
+	/* No need to write as nothing has been removed. */
+	if (!ret) {
+		closure->mutex = NULL;
+		g_mutex_unlock (&self->mutex);
+		g_task_return_boolean (task, FALSE);
+		g_object_unref (task);
+		return;
+	}
+
+	secret_file_collection_write (self->collection,
+				      cancellable,
+				      on_collection_write,
+				      task);
 }
 
 static gboolean
