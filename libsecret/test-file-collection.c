@@ -609,6 +609,111 @@ test_concurrent_write_subprocess (Test *test,
 	g_free (path);
 }
 
+#define NUM_ITEMS 20
+
+static void
+test_same_thread_async_queue (Test *test,
+			      gconstpointer unused)
+{
+	GObject *backend = NULL;
+	SecretBackendInterface *iface;
+	GMainContext *context;
+	StoreResult srs[NUM_ITEMS];
+	gint i;
+	gboolean all_done;
+
+	context = g_main_context_new ();
+	g_main_context_push_thread_default (context);
+
+	g_async_initable_new_async (SECRET_TYPE_FILE_BACKEND,
+				    G_PRIORITY_DEFAULT,
+				    NULL,
+				    on_backend_new,
+				    &backend,
+				    "flags", SECRET_BACKEND_NONE,
+				    NULL);
+
+	while (backend == NULL) {
+		g_main_context_iteration (context, TRUE);
+	}
+
+	iface = SECRET_BACKEND_GET_IFACE (backend);
+
+	for (i = 0; i < NUM_ITEMS; i++) {
+		srs[i].done = FALSE;
+		srs[i].result = FALSE;
+		srs[i].error = NULL;
+	}
+
+	/* Dispatch all store operations sequentially without waiting in between */
+	for (i = 0; i < NUM_ITEMS; i++) {
+		GHashTable *attributes;
+		SecretValue *value;
+		gchar *key_val = g_strdup_printf ("item_%d", i);
+		gchar *secret_val = g_strdup_printf ("secret_%d", i);
+
+		attributes = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+		g_hash_table_insert (attributes, g_strdup ("item-id"), key_val);
+		value = secret_value_new (secret_val, -1, "text/plain");
+
+		iface->store (SECRET_BACKEND (backend), NULL, attributes, NULL, "label", value, NULL, on_store_done, &srs[i]);
+
+		secret_value_unref (value);
+		g_hash_table_unref (attributes);
+		g_free (secret_val);
+	}
+
+	/* Run loop until all stores complete */
+	do {
+		all_done = TRUE;
+		for (i = 0; i < NUM_ITEMS; i++) {
+			if (!srs[i].done) {
+				all_done = FALSE;
+				break;
+			}
+		}
+		if (!all_done)
+			g_main_context_iteration (context, TRUE);
+	} while (!all_done);
+
+	for (i = 0; i < NUM_ITEMS; i++) {
+		g_assert_no_error (srs[i].error);
+		g_assert_true (srs[i].result);
+	}
+
+	/* Verify all items can be read back */
+	for (i = 0; i < NUM_ITEMS; i++) {
+		GHashTable *attributes;
+		LookupResult lr = { FALSE, NULL, NULL };
+		gchar *key_val = g_strdup_printf ("item_%d", i);
+		gchar *secret_val = g_strdup_printf ("secret_%d", i);
+		const gchar *readback;
+
+		attributes = g_hash_table_new_full (g_str_hash, g_str_equal, g_free, g_free);
+		g_hash_table_insert (attributes, g_strdup ("item-id"), key_val);
+
+		iface->lookup (SECRET_BACKEND (backend), NULL, attributes, NULL, on_lookup_done, &lr);
+
+		while (!lr.done) {
+			g_main_context_iteration (context, TRUE);
+		}
+
+		g_assert_no_error (lr.error);
+		g_assert_nonnull (lr.value);
+		readback = secret_value_get_text (lr.value);
+		g_assert_cmpstr (readback, ==, secret_val);
+
+		secret_value_unref (lr.value);
+		g_hash_table_unref (attributes);
+		g_free (secret_val);
+	}
+
+	g_main_context_pop_thread_default (context);
+	g_main_context_unref (context);
+
+	g_object_unref (backend);
+}
+
 int
 main (int argc, char **argv)
 {
@@ -623,6 +728,7 @@ main (int argc, char **argv)
 	g_test_add ("/file-collection/read", Test, "default.keyring", setup, test_read, teardown);
 	g_test_add_func ("/file-collection/concurrent-write", test_concurrent_write);
 	g_test_add ("/file-collection/concurrent-write/subprocess", Test, NULL, setup_concurrent, test_concurrent_write_subprocess, teardown_concurrent);
+	g_test_add ("/file-collection/same-thread-async-queue", Test, NULL, setup_concurrent, test_same_thread_async_queue, teardown_concurrent);
 
 	return egg_tests_run_with_loop ();
 }
