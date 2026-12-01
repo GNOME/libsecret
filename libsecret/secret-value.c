@@ -220,6 +220,7 @@ SecretValue *
 secret_value_ref (SecretValue *value)
 {
 	g_return_val_if_fail (value, NULL);
+	g_return_val_if_fail (g_atomic_int_get (&value->refs) < G_MAXINT, NULL);
 	g_atomic_int_inc (&value->refs);
 	return value;
 }
