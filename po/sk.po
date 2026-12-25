@@ -7,8 +7,8 @@
 msgid ""
 msgstr ""
 "Project-Id-Version: libsecret master\n"
-"Report-Msgid-Bugs-To: https://gitlab.gnome.org/GNOME/libsecret/issues\n"
-"POT-Creation-Date: 2021-06-24 11:59+0000\n"
+"Report-Msgid-Bugs-To: https://gitlab.gnome.org/GNOME/libsecret/issues/\n"
+"POT-Creation-Date: 2026-09-12 21:44+0000\n"
 "PO-Revision-Date: 2021-10-05 13:34+0200\n"
 "Last-Translator: Dušan Kazik <prescott66@gmail.com>\n"
 "Language-Team: Slovak <gnome-sk-list@gnome.org>\n"
@@ -20,50 +20,52 @@ msgstr ""
 "X-Generator: Gtranslator 40.0\n"
 
 # PK: toto je podivne
-#: libsecret/secret-item.c:1104
+#: libsecret/secret-item.c:1131
+#, c-format
 msgid "Received invalid secret from the secret storage"
-msgstr "Bolo prijaté tajomstvo z úložiska tajomstiev"
+msgstr "Z úložiska dôverných údajov bol prijatý neplatný dôverný údaj"
 
-#: libsecret/secret-methods.c:1055
+#: libsecret/secret-methods.c:1058
 msgid "Default keyring"
 msgstr "Predvolený zväzok kľúčov"
 
-#: libsecret/secret-session.c:243 libsecret/secret-session.c:279
+#: libsecret/secret-session.c:260 libsecret/secret-session.c:296
+#: libsecret/secret-session.c:391 libsecret/secret-session.c:417
+#, c-format
 msgid "Couldn’t communicate with the secret storage"
-msgstr "Nepodarilo sa komunikovať s úložiskom tajomstiev"
+msgstr "Nepodarilo sa komunikovať s úložiskom dôverných údajov"
 
 # cmd desc
 #: tool/secret-tool.c:42
 msgid "the label for the new stored item"
-msgstr "menovka pre novo uloženú položku"
+msgstr "menovka novej ukladanej položky"
 
 # cmd desc
 #: tool/secret-tool.c:44
 msgid "the collection in which to place the stored item"
-msgstr "zbierka, do ktorej sa zaradí uložená položka"
+msgstr "zbierka, do ktorej sa uloží položka"
 
 # cmd desc
-#: tool/secret-tool.c:46 tool/secret-tool.c:53 tool/secret-tool.c:458
+#: tool/secret-tool.c:46 tool/secret-tool.c:53 tool/secret-tool.c:477
 msgid "attribute value pairs of item to lookup"
 msgstr "páry (atribút, hodnota) vyhľadávanej položky"
 
 # cmd desc
 #: tool/secret-tool.c:60
 msgid "attribute value pairs which match items to clear"
-msgstr "páry (atribút, hodnota) zodpovedajúci mazanej položke"
+msgstr "páry (atribút, hodnota) zodpovedajúce položkám na odstránenie"
 
 # cmd desc
 #: tool/secret-tool.c:67
-#| msgid "the collection in which to place the stored item"
 msgid "collection in which to lock"
-msgstr "zbierka, do ktorej sa má uzamknúť"
+msgstr "zbierka, ktorá sa má uzamknúť"
 
 # cmd desc
-#: tool/secret-tool.c:454
+#: tool/secret-tool.c:473
 msgid "return all results, instead of just first one"
-msgstr "vráti všetky výsledky, nie len prvý"
+msgstr "vrátiť všetky výsledky, nielen prvý"
 
 # cmd desc
-#: tool/secret-tool.c:456
+#: tool/secret-tool.c:475
 msgid "unlock item results if necessary"
-msgstr "odomknúť nájdené položky ak je to nevyhnutné"
+msgstr "odomknúť nájdené položky, ak je to potrebné"
